@@ -20,7 +20,7 @@
 !> @{
     !> Updates data domain of 2D field whose computational domains have been computed
     subroutine MPP_UPDATE_DOMAINS_2D_( field, domain, flags, complete, position, &
-                                       whalo, ehalo, shalo, nhalo, name, tile_count)
+                                       whalo, ehalo, shalo, nhalo, name, tile_count, omp_offload)
       MPP_TYPE_,        intent(inout)        :: field(:,:)
       type(domain2D),   intent(inout)        :: domain
       integer,          intent(in), optional :: flags
@@ -29,18 +29,20 @@
       integer,          intent(in), optional :: whalo, ehalo, shalo, nhalo
       character(len=*), intent(in), optional :: name
       integer,          intent(in), optional :: tile_count
+      logical,          intent(in), optional :: omp_offload !< If true, the field is on the device (OpenMP
+                                                         !! target) and is updated there
 
       MPP_TYPE_ :: field3D(size(field,1),size(field,2),1)
       pointer( ptr, field3D )
       ptr = LOC(field)
       call mpp_update_domains( field3D, domain, flags, complete, position, &
-                               whalo, ehalo, shalo, nhalo, name, tile_count )
+                               whalo, ehalo, shalo, nhalo, name, tile_count, omp_offload=omp_offload )
       return
     end subroutine MPP_UPDATE_DOMAINS_2D_
 
     !> Updates data domain of 3D field whose computational domains have been computed
     subroutine MPP_UPDATE_DOMAINS_3D_( field, domain, flags, complete, position, &
-                                       whalo, ehalo, shalo, nhalo, name, tile_count)
+                                       whalo, ehalo, shalo, nhalo, name, tile_count, omp_offload)
       MPP_TYPE_,        intent(inout)        :: field(:,:,:)
       type(domain2D),   intent(inout)        :: domain
       integer,          intent(in), optional :: flags
@@ -49,6 +51,10 @@
       integer,          intent(in), optional :: whalo, ehalo, shalo, nhalo ! specify halo region to be updated.
       character(len=*), intent(in), optional :: name
       integer,          intent(in), optional :: tile_count
+      logical,          intent(in), optional :: omp_offload !< If true, the field is on the device (OpenMP
+                                                         !! target) and is updated there. All the fields of
+                                                         !! one update (see complete) must use the same value.
+                                                         !! Ignored unless built with nvfortran OpenMP offload.
 
       integer                 :: update_position, update_whalo, update_ehalo, update_shalo, update_nhalo, ntile
 
@@ -57,8 +63,10 @@
       character(len=3) :: text
       logical          :: set_mismatch, is_complete
       logical          :: do_update
+      logical          :: use_device_ptr
       integer, save    :: isize=0, jsize=0, ke=0, l_size=0, list=0
       integer, save    :: pos, whalosz, ehalosz, shalosz, nhalosz
+      logical, save    :: list_on_device = .false.
       MPP_TYPE_        :: d_type
       type(overlapSpec), pointer :: update => NULL()
       type(overlapSpec), pointer :: check  => NULL()
@@ -99,6 +107,14 @@
               'can not use scalar version update_domain for data on E or N-cell' )
       end if
 
+      use_device_ptr = .false.
+#ifdef __NVCOMPILER_OPENMP_GPU
+      if (present(omp_offload)) use_device_ptr = omp_offload
+#endif
+      !--- mpp_do_check reads the fields on the host
+      if (use_device_ptr .AND. debug_update_level .NE. NO_CHECK) call mpp_error(FATAL, "MPP_UPDATE_3D: "// &
+             "omp_offload=.true. is not supported when debug_update_domain is not 'none'.")
+
       max_ntile = domain%max_ntile_pe
       ntile = size(domain%x(:))
       is_complete = .true.
@@ -128,6 +144,7 @@
       if(list == 1 .AND. tile == 1 )then
          isize=size(field,1); jsize=size(field,2); ke = size(field,3); pos = update_position
          whalosz = update_whalo; ehalosz = update_ehalo; shalosz = update_shalo; nhalosz = update_nhalo
+         list_on_device = use_device_ptr
       else
          set_mismatch = .false.
          set_mismatch = set_mismatch .OR. (isize /= size(field,1))
@@ -138,6 +155,7 @@
          set_mismatch = set_mismatch .OR. (update_ehalo /= ehalosz)
          set_mismatch = set_mismatch .OR. (update_shalo /= shalosz)
          set_mismatch = set_mismatch .OR. (update_nhalo /= nhalosz)
+         set_mismatch = set_mismatch .OR. (use_device_ptr .NEQV. list_on_device)
          if(set_mismatch)then
             write( text,'(i2)' ) list
             call mpp_error(FATAL,'MPP_UPDATE_3D: Incompatible field at count '//text//' for group update.' )
@@ -162,9 +180,11 @@
             !                    b_addrs(1:l_size,1:ntile), bsize, flags)
 
             if ( PRESENT ( flags ) ) then
-                call mpp_do_update( f_addrs(1:l_size,1:ntile), domain, update, d_type, ke, flags )
+                call mpp_do_update( f_addrs(1:l_size,1:ntile), domain, update, d_type, ke, flags, &
+                                    omp_offload=use_device_ptr )
             else
-                call mpp_do_update( f_addrs(1:l_size,1:ntile), domain, update, d_type, ke )
+                call mpp_do_update( f_addrs(1:l_size,1:ntile), domain, update, d_type, ke, &
+                                    omp_offload=use_device_ptr )
             endif
 
 
@@ -177,7 +197,7 @@
 
     !> Updates data domain of 4D field whose computational domains have been computed
     subroutine MPP_UPDATE_DOMAINS_4D_( field, domain, flags, complete, position, &
-                                       whalo, ehalo, shalo, nhalo, name, tile_count )
+                                       whalo, ehalo, shalo, nhalo, name, tile_count, omp_offload )
       MPP_TYPE_,        intent(inout)        :: field(:,:,:,:)
       type(domain2D),   intent(inout)        :: domain
       integer,          intent(in), optional :: flags
@@ -186,18 +206,20 @@
       integer,          intent(in), optional :: whalo, ehalo, shalo, nhalo
       character(len=*), intent(in), optional :: name
       integer,          intent(in), optional :: tile_count
+      logical,          intent(in), optional :: omp_offload !< If true, the field is on the device (OpenMP
+                                                         !! target) and is updated there
 
       MPP_TYPE_ :: field3D(size(field,1),size(field,2),size(field,3)*size(field,4))
       pointer( ptr, field3D )
       ptr = LOC(field)
       call mpp_update_domains( field3D, domain, flags, complete, position, &
-                               whalo, ehalo, shalo, nhalo, name, tile_count)
+                               whalo, ehalo, shalo, nhalo, name, tile_count, omp_offload=omp_offload )
       return
     end subroutine MPP_UPDATE_DOMAINS_4D_
 
     !> Updates data domain of 5D field whose computational domains have been computed
     subroutine MPP_UPDATE_DOMAINS_5D_( field, domain, flags, complete, position, &
-                                       whalo, ehalo, shalo, nhalo, name, tile_count )
+                                       whalo, ehalo, shalo, nhalo, name, tile_count, omp_offload )
       MPP_TYPE_,        intent(inout)        :: field(:,:,:,:,:)
       type(domain2D),   intent(inout)        :: domain
       integer,          intent(in), optional :: flags
@@ -206,13 +228,15 @@
       integer,          intent(in), optional :: whalo, ehalo, shalo, nhalo
       character(len=*), intent(in), optional :: name
       integer,          intent(in), optional :: tile_count
+      logical,          intent(in), optional :: omp_offload !< If true, the field is on the device (OpenMP
+                                                         !! target) and is updated there
 
       MPP_TYPE_ :: field3D(size(field,1),size(field,2),size(field,3)*size(field,4)*size(field,5))
 
       pointer( ptr, field3D )
       ptr = LOC(field)
       call mpp_update_domains( field3D, domain, flags, complete, position, &
-                               whalo, ehalo, shalo, nhalo, name, tile_count )
+                               whalo, ehalo, shalo, nhalo, name, tile_count, omp_offload=omp_offload )
       return
     end subroutine MPP_UPDATE_DOMAINS_5D_
 

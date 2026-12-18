@@ -80,6 +80,7 @@ test_halosize_performance = .false.
 test_adjoint = .false.
 wide_halo = .false.
 test_group_offload = .false.
+test_update_offload = .false.
 /
 _EOF
 
@@ -149,6 +150,11 @@ test_expect_success "group" '
 sed "s/test_group_offload = .false./test_group_offload = .true./" input_base.nml > input.nml
 test_expect_success "group update with OpenMP offload" '
     mpirun -n 2 ../test_mpp_domains
+'
+# halo updates of device fields with mpp_update_domains; 6 PEs so that the cubic grid (rotated contacts) is tested
+sed "s/test_update_offload = .false./test_update_offload = .true./" input_base.nml > input.nml
+test_expect_success "update_domains with OpenMP offload" '
+    mpirun -n 6 ../test_mpp_domains
 '
 
 test_done
